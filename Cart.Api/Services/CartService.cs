@@ -1,4 +1,6 @@
 ﻿using Cart.Api.Models;
+using Cart.Domain.Entities;
+using Cart.Infrastructure.Cache;
 using Cart.Infrastructure.ExternalServices;
 using Cart.Infrastructure.Kafka;
 using Cart.Infrastructure.Repositories;
@@ -16,23 +18,27 @@ public class CartService : ICartService
     private readonly ICatalogService _catalog;
     private readonly IWarehouseService _warehouse;
     private readonly IEventPublisher _events;
+    private readonly ICacheService<ShoppingCart> _cache;
 
     public CartService(
         ICartRepository repository,
         ICatalogService catalog,
         IWarehouseService warehouse,
-        IEventPublisher events)
+        IEventPublisher events,
+        ICacheService<ShoppingCart> cache)
     {
         _repository = repository;
         _catalog = catalog;
         _warehouse = warehouse;
         _events = events;
+        _cache = cache;
     }
 
     public async Task<CartResponse> GetCartAsync(Guid userId, CancellationToken ct)
     {
-        var cart = await _repository.GetByUserIdAsync(userId, ct);
-        if (cart == null || cart.Items.Count == 0)
+        var (found, cart) = await _cache.GetOrAddAsync(userId.ToString(), (userId, ct) => _repository.GetByUserIdAsync(new Guid(userId), ct)!, ct);
+
+        if (!found || cart == null || cart.Items.Count == 0)
         {
             return new CartResponse { UserId = userId, Items = new(), TotalPrice = 0 };
         }
@@ -71,16 +77,20 @@ public class CartService : ICartService
         if (quantity <= 0)
             throw new ArgumentException("Quantity must be positive");
 
-        var cart = await _repository.GetOrCreateAsync(userId, ct);
+        var (found, cart) = await _cache.GetOrAddAsync(
+            userId.ToString(),
+            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
+            ct
+        );
 
-        var existing = cart.Items.FirstOrDefault(i => i.ProductId == productId);
+        var existing = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
         if (existing != null)
         {
             existing.Quantity += quantity;
         }
         else
         {
-            cart.Items.Add(new Domain.Entities.CartItem
+            cart!.Items.Add(new CartItem
             {
                 CartId = cart.Id,
                 ProductId = productId,
@@ -90,12 +100,18 @@ public class CartService : ICartService
 
         cart.UpdatedAt = DateTime.UtcNow;
         await _repository.SaveAsync(cart, ct);
+
+        await _cache.InvalidateKeyAsync(userId.ToString(), ct);
     }
 
     public async Task UpdateQuantityAsync(Guid userId, Guid productId, int quantity, CancellationToken ct)
     {
-        var cart = await _repository.GetOrCreateAsync(userId, ct);
-        var item = cart.Items.FirstOrDefault(i => i.ProductId == productId);
+        var (found, cart) = await _cache.GetOrAddAsync(
+            userId.ToString(),
+            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
+            ct
+        );
+        var item = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
 
         if (item == null)
             throw new InvalidOperationException($"Product {productId} not found in cart");
@@ -111,25 +127,38 @@ public class CartService : ICartService
 
         cart.UpdatedAt = DateTime.UtcNow;
         await _repository.SaveAsync(cart, ct);
+
+        await _cache.InvalidateKeyAsync(userId.ToString(), ct);
     }
 
     public async Task RemoveItemAsync(Guid userId, Guid productId, CancellationToken ct)
     {
-        var cart = await _repository.GetOrCreateAsync(userId, ct);
-        var item = cart.Items.FirstOrDefault(i => i.ProductId == productId);
+        var (found, cart) = await _cache.GetOrAddAsync(
+            userId.ToString(),
+            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
+            ct
+        );
+
+        var item = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
 
         if (item != null)
         {
             cart.Items.Remove(item);
             cart.UpdatedAt = DateTime.UtcNow;
             await _repository.SaveAsync(cart, ct);
+
+            await _cache.InvalidateKeyAsync(userId.ToString(), ct);
         }
     }
 
     public async Task<CheckoutResponse> CheckoutAsync(Guid userId, CancellationToken ct)
     {
-        var cart = await _repository.GetByUserIdAsync(userId, ct);
-        if (cart == null || cart.Items.Count == 0)
+        var (found, cart) = await _cache.GetOrAddAsync(
+            userId.ToString(),
+            (userId, ct) => _repository.GetByUserIdAsync(new Guid(userId), ct)!,
+            ct
+        );
+        if (!found || cart == null || cart.Items.Count == 0)
             throw new InvalidOperationException("Cart is empty");
 
         // Актуальные цены
@@ -157,6 +186,9 @@ public class CartService : ICartService
         cart.Items.Clear();
         cart.UpdatedAt = DateTime.UtcNow;
         await _repository.SaveAsync(cart, ct);
+
+        // Инвалидация кеша
+        await _cache.InvalidateKeyAsync(userId.ToString(), ct);
 
         // Публикуем событие
         await _events.PublishOrderCreatedAsync(orderId, userId, orderItems, ct);
