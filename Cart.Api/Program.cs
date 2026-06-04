@@ -1,4 +1,6 @@
 using Cart.Api.Services;
+using Cart.Domain.Entities;
+using Cart.Infrastructure.Cache;
 using Cart.Infrastructure.Data;
 using Cart.Infrastructure.ExternalServices;
 using Cart.Infrastructure.Kafka;
@@ -8,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
 using System;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -22,6 +25,12 @@ builder.Services.AddDbContext<CartDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Postgres"))
            .LogTo(Console.WriteLine, LogLevel.Information)
            .EnableSensitiveDataLogging());
+
+// Redis
+builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
+    ConnectionMultiplexer.Connect(builder.Configuration.GetConnectionString("Redis")!));
+builder.Services.AddSingleton<ICacheService<ShoppingCart>, RedisCacheService<ShoppingCart>>();
+builder.Services.Configure<CacheOptions<ShoppingCart>>(builder.Configuration.GetSection("Cache:ShoppingCart"));
 
 // Repositories
 builder.Services.AddScoped<ICartRepository, CartRepository>();

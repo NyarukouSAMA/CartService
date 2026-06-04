@@ -36,7 +36,7 @@ public class CartService : ICartService
 
     public async Task<CartResponse> GetCartAsync(Guid userId, CancellationToken ct)
     {
-        var (found, cart) = await _cache.GetOrAddAsync(userId.ToString(), (userId, ct) => _repository.GetByUserIdAsync(new Guid(userId), ct)!, ct);
+        var (found, cart) = await _cache.GetOrAddAsync(userId.ToString(), (_, ct) => _repository.GetByUserIdAsync(userId, ct)!, ct);
 
         if (!found || cart == null || cart.Items.Count == 0)
         {
@@ -77,11 +77,7 @@ public class CartService : ICartService
         if (quantity <= 0)
             throw new ArgumentException("Quantity must be positive");
 
-        var (found, cart) = await _cache.GetOrAddAsync(
-            userId.ToString(),
-            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
-            ct
-        );
+        var cart = await _repository.GetOrCreateAsync(userId, ct);
 
         var existing = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
         if (existing != null)
@@ -106,11 +102,7 @@ public class CartService : ICartService
 
     public async Task UpdateQuantityAsync(Guid userId, Guid productId, int quantity, CancellationToken ct)
     {
-        var (found, cart) = await _cache.GetOrAddAsync(
-            userId.ToString(),
-            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
-            ct
-        );
+        var cart = await _repository.GetOrCreateAsync(userId, ct);
         var item = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
 
         if (item == null)
@@ -133,11 +125,7 @@ public class CartService : ICartService
 
     public async Task RemoveItemAsync(Guid userId, Guid productId, CancellationToken ct)
     {
-        var (found, cart) = await _cache.GetOrAddAsync(
-            userId.ToString(),
-            (userId, ct) => _repository.GetOrCreateAsync(new Guid(userId), ct)!,
-            ct
-        );
+        var cart = await _repository.GetOrCreateAsync(userId, ct);
 
         var item = cart!.Items.FirstOrDefault(i => i.ProductId == productId);
 
@@ -153,12 +141,8 @@ public class CartService : ICartService
 
     public async Task<CheckoutResponse> CheckoutAsync(Guid userId, CancellationToken ct)
     {
-        var (found, cart) = await _cache.GetOrAddAsync(
-            userId.ToString(),
-            (userId, ct) => _repository.GetByUserIdAsync(new Guid(userId), ct)!,
-            ct
-        );
-        if (!found || cart == null || cart.Items.Count == 0)
+        var cart = await _repository.GetByUserIdAsync(userId, ct);
+        if (cart == null || cart.Items.Count == 0)
             throw new InvalidOperationException("Cart is empty");
 
         // Актуальные цены
